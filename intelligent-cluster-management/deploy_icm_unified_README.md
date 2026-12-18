@@ -83,6 +83,7 @@ export ICM_PROJECT_NAME="production"       # optional, defaults to "default"
 | `ICM_VERSION` | Yes | ICM version to deploy (e.g. `v0.9.2-0-g628d56a7`) or `latest` |
 | `ICM_PROJECT_NAME` | No | Project name (default: `default`) |
 | `ICM_SKIP_DISK_CHECK` | No | Set to `true` or `1` to skip the 20GB disk-space check |
+| `ICM_DEPLOY_OBSERVABILITY` | No | Set to `true` or `1` to also deploy Prometheus and Grafana (default: not deployed) |
 
 `--help` prints the full usage, including these variables.
 
@@ -150,12 +151,13 @@ The script performs 12 automated steps:
 - Deploys the service stack (via docker compose):
   - `intelligent-cluster-management` (ICM service, with an embedded etcd registry)
   - `temporal` (workflow engine), `temporal-admin-tools`, `temporal-ui`, `temporal-postgresql` (database)
-  - `node-exporter`, `prometheus`, `grafana` (observability)
+  - `node-exporter`
+  - `prometheus`, `grafana` (observability), only when `ICM_DEPLOY_OBSERVABILITY` is `true` or `1`. Prometheus keeps about 15 days or 5 GiB of data, whichever is reached first; on a host that already holds more than 5 GiB, this deploy makes it delete its oldest data
 - Configures the OS firewall (firewalld on RHEL-based, UFW on Debian/Ubuntu) to open the service ports
 - Generates TLS certificates (ICM server cert plus internal mTLS certs for Temporal and etcd)
 
 #### STEP 12: CLI Setup
-- Configures the `icmcli` alias for `ansible-user`
+- Makes `icmcli` run `/usr/local/bin/icmcli` for `ansible-user`: removes the `docker exec` alias that earlier versions added to its `.bashrc`
 - Installs system-wide bash completion (`/etc/bash_completion.d/icmcli.sh`)
 
 (Service health is asserted earlier, by the Ansible playbook during STEP 11, not in this step.)
@@ -216,12 +218,12 @@ icmcli list clusters
 - **ICM API**: https://localhost:443
 - **Metrics**: http://localhost:8082
 - **Temporal UI**: http://localhost:8080
-- **Grafana**: http://localhost:3000
-- **Prometheus**: http://localhost:9090
+- **Grafana**: http://localhost:3000 (with `ICM_DEPLOY_OBSERVABILITY`)
+- **Prometheus**: http://localhost:9090 (with `ICM_DEPLOY_OBSERVABILITY`)
 
 ### 4. (Optional) Use icmcli as Another User
 
-The `icmcli` alias and bash completion are configured for `ansible-user`. To use ICM from a different (non-`ansible-user`) account:
+`root` and `ansible-user` run `/usr/local/bin/icmcli`, which reads a `--config` file in any folder of the host except system folders such as `/`, `/etc` and `/usr`, and ICM's own `/opt/icm` and `/etc/icm` and the folders under them. It reads `/opt/icm/.env`, which other accounts cannot read, so a different account runs icmcli in the ICM service container:
 
 ```bash
 # 1. Create the user and grant docker access
@@ -233,10 +235,14 @@ passwd icmadmin
 su - icmadmin
 
 # 3. Add the icmcli alias (system-wide bash completion already applies)
-echo "alias icmcli='docker exec -it intelligent-cluster-management icmcli'" >> ~/.bashrc && source ~/.bashrc
+echo "alias icmcli='docker exec -it intelligent-cluster-management icmcli --ca-cert /etc/icm/server.cert'" >> ~/.bashrc && source ~/.bashrc
 # or, without an alias:
-docker exec -it intelligent-cluster-management icmcli <command>
+docker exec -it intelligent-cluster-management icmcli --ca-cert /etc/icm/server.cert <command>
 ```
+
+After an upgrade from 1.0, replace the alias such an account already has: it lacks `--ca-cert`, and icmcli now verifies the certificate.
+
+The container sees only its own files: a `--config` file must be under `/etc/icm` (mounted from the host), or set the token in `ICM_AUTH_JWT` and add `-e ICM_AUTH_JWT` to `docker exec`, which keeps it off the command line.
 
 ## Files and Directories Created
 
@@ -248,7 +254,7 @@ roots them at `/`. If a non-empty `persistent_storage_path` is configured, the
 
 ```
 /home/ansible-user/
-├── .bashrc                              # Updated with icmcli alias
+├── .bashrc                              # Earlier icmcli alias removed
 └── icm-deployment/                      # Created by the script
     ├── icm-ansible-<version>.tar.gz     # Downloaded package
     └── icm-ansible-<version>/

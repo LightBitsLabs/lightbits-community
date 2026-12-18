@@ -32,6 +32,7 @@ CLOUDSMITH_API_KEY=""
 APP_VERSION=""
 ICM_IMG_VERSION=""
 PROJECT_NAME="default"
+RUN_OBSERVABILITY_SERVICES=false
 DEPLOY_LOCAL=false
 
 # Version variables (sourced from canonical icm.env)
@@ -277,6 +278,7 @@ NON-INTERACTIVE MODE:
     Optional:
         ICM_PROJECT_NAME          Project name (default: "default")
         ICM_SKIP_DISK_CHECK       Skip disk space check (set to "true" or "1")
+        ICM_DEPLOY_OBSERVABILITY  Also deploy Prometheus and Grafana (set to "true" or "1")
     
     Example:
         export ICM_CLOUDSMITH_API_KEY="your-api-key-here"
@@ -1190,6 +1192,40 @@ ENDSSH
 # MAIN SCRIPT
 # ============================================================================
 
+# remove_docker_exec_icmcli_alias deletes from a .bashrc the icmcli alias lines
+# earlier versions of this script appended, and no other line. That alias ran
+# icmcli inside the service container, which cannot see host files such as a
+# --config file, and it hides /usr/local/bin/icmcli, which can.
+remove_docker_exec_icmcli_alias() {
+    local bashrc="$1" old_lines kept rc=0
+    [ -f "$bashrc" ] || return 0
+    old_lines=$(mktemp)
+    cat > "$old_lines" <<'EOF'
+# icmcli alias for Intelligent Cluster Management CLI
+# icmcli alias for Intelligent Cluster Management CLI.
+# --ca-cert pins ICM's self-signed API cert: icmcli verifies by default and
+# the cert has no hostname SAN, so it is pinned (hostname check
+# skipped). The cert is already mounted at /etc/icm in the service container. A
+# user flag appended after overrides it (e.g. --insecure-transport).
+alias icmcli='docker exec -it intelligent-cluster-management icmcli'
+alias icmcli='docker exec -it intelligent-cluster-management icmcli --ca-cert /etc/icm/server.cert'
+EOF
+    if grep -qxF -f <(grep '^alias ' "$old_lines") "$bashrc"; then
+        kept=$(mktemp)
+        # Status 1 only means no line was kept; 2 is a failed filter.
+        grep -vxF -f "$old_lines" "$bashrc" > "$kept" || rc=$?
+        if [ "$rc" -gt 1 ]; then
+            print_warning "Could not filter $bashrc; left it unchanged, so the docker exec icmcli alias stays"
+            rm -f "$kept" "$old_lines"
+            return 0
+        fi
+        cat "$kept" > "$bashrc"
+        rm -f "$kept"
+        print_info "Removed the docker exec icmcli alias from $bashrc; open a new shell to use /usr/local/bin/icmcli"
+    fi
+    rm -f "$old_lines"
+}
+
 main() {
     # Parse command-line arguments
     while [[ $# -gt 0 ]]; do
@@ -1327,6 +1363,16 @@ EOF
     
     if [ "$PROJECT_NAME" != "default" ]; then
         print_info "Using custom project name: $PROJECT_NAME"
+    fi
+
+    # Prometheus and Grafana come with ICM only when asked: a deployment
+    # usually collects ICM's metrics with its own Prometheus.
+    if [ "$ICM_DEPLOY_OBSERVABILITY" = "true" ] || [ "$ICM_DEPLOY_OBSERVABILITY" = "1" ]; then
+        RUN_OBSERVABILITY_SERVICES=true
+        print_info "Prometheus and Grafana: deployed (ICM_DEPLOY_OBSERVABILITY is set)"
+    else
+        RUN_OBSERVABILITY_SERVICES=false
+        print_info "Prometheus and Grafana: not deployed (set ICM_DEPLOY_OBSERVABILITY=true to deploy them)"
     fi
 
     # ========================================================================
@@ -1643,7 +1689,7 @@ EOF
     print_info "Creating group_vars with all configuration..."
     su - ansible-user -c "
 cat <<EOF > $ANSIBLE_DIR/inventory/group_vars/all.yml
-run_observability_services: true
+run_observability_services: $RUN_OBSERVABILITY_SERVICES
 image_registry: docker.lightbitslabs.com
 image_registries:
 - name: docker.lightbitslabs.com
@@ -1735,16 +1781,8 @@ ansible-playbook -i inventory/hosts playbooks/deploy-icm-playbook.yml -v -e \"pr
     if [ $PLAYBOOK_EXIT -eq 0 ]; then
         print_step "STEP 12: Setting up icmcli"
         
-        # Setup icmcli locally
-        if ! grep -q "alias icmcli=" /home/ansible-user/.bashrc 2>/dev/null; then
-            su - ansible-user -c "
-cat >> ~/.bashrc <<'EOF'
-
-# icmcli alias for Intelligent Cluster Management CLI
-alias icmcli='docker exec -it intelligent-cluster-management icmcli'
-EOF
-"
-        fi
+        # icmcli is /usr/local/bin/icmcli, installed by the playbook.
+        remove_docker_exec_icmcli_alias /home/ansible-user/.bashrc
         
         su - ansible-user -c "
 docker exec intelligent-cluster-management icmcli completion bash | sudo tee /etc/bash_completion.d/icmcli.sh > /dev/null
@@ -1816,14 +1854,22 @@ EOF
    4. Switch to the new user for ICM operations:
       su - icmadmin
 
-   5. Add the icmcli alias for the new user (it is configured for ansible-user
-      only), or invoke the CLI directly:
-      echo "alias icmcli='docker exec -it intelligent-cluster-management icmcli'" >> ~/.bashrc && source ~/.bashrc
+   5. Run icmcli in the ICM service container: /usr/local/bin/icmcli reads
+      /opt/icm/.env, which only root and ansible-user can read. --ca-cert pins
+      ICM's self-signed API certificate (icmcli verifies by default; the cert
+      has no hostname SAN):
+      echo "alias icmcli='docker exec -it intelligent-cluster-management icmcli --ca-cert /etc/icm/server.cert'" >> ~/.bashrc && source ~/.bashrc
       # or, without an alias:
-      docker exec -it intelligent-cluster-management icmcli <command>
+      docker exec -it intelligent-cluster-management icmcli --ca-cert /etc/icm/server.cert <command>
+      The container sees only its own files: a --config file must be under
+      /etc/icm (mounted from the host), or set the token in ICM_AUTH_JWT and
+      add -e ICM_AUTH_JWT to docker exec, which keeps it off the command line.
 
-   The icmcli alias and bash completion are configured for ansible-user; system-wide
-   bash completion (/etc/bash_completion.d/icmcli.sh) applies to all users.
+   root and ansible-user run /usr/local/bin/icmcli, which reads a --config file
+   in any folder of this host except system folders such as /etc and /usr
+   and ICM's own /opt/icm and /etc/icm and the folders under them;
+   system-wide bash completion (/etc/bash_completion.d/icmcli.sh) applies to
+   all users.
 
 ================================================================================
 
