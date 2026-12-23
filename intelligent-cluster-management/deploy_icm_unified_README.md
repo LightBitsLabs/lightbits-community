@@ -503,7 +503,7 @@ For issues or questions:
 
 ## Version Information
 
-- **Script Version**: 1.0
+- **Script Version**: 1.1
 - **Ansible Core**: 2.21.3
 - **Ansible Package**: 14.3.0
 - **Python Requirement**: 3.12+

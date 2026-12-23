@@ -3,7 +3,7 @@
 # Enhanced Unified Intelligent Cluster Management Deployment Script
 # Supports: Ubuntu, Debian, AlmaLinux, Rocky Linux
 # Features: Multi-OS support with OS-specific YAML quoting, enhanced Cloudsmith integration, comprehensive error handling
-# Version: 1.0 - Ansible controller runs from a pinned ansible-user venv on
+# Version: 1.1 - Ansible controller runs from a pinned ansible-user venv on
 #                python >= 3.12 (ansible-core 2.21.3 / ansible 14.3.0) instead
 #                of the system python, so every deployment runs the same
 #                security-patched controller stack regardless of what the OS
@@ -19,7 +19,7 @@ set -o pipefail  # Catch errors in pipes
 # GLOBAL VARIABLES
 # ============================================================================
 
-SCRIPT_VERSION="1.0"
+SCRIPT_VERSION="1.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_FILE="/tmp/icm_deploy_$(date +%Y%m%d_%H%M%S).log"
 DEPLOY_DIR=""
